@@ -1,0 +1,5 @@
+build/
+!.vscode/*
+
+# contrasenas de WiFi y similares
+secrets.h
