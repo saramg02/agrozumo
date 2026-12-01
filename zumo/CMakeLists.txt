@@ -45,6 +45,15 @@ foreach(t zumo_waypoints zumo_parte_a zumo_capturar)
     pico_add_extra_outputs(${t})
 endforeach()
 
+# parte D rapida: encoders + giroscopio, pure pursuit y perfil de velocidad
+#   zumo_rapido    vuelta completa, main.c no se toca
+add_executable(zumo_rapido main_rapido.c pista.c estimador.c control_giro.c sensores.c route.c camera.c mcp2515.c)
+target_include_directories(zumo_rapido PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+target_link_libraries(zumo_rapido pico_stdlib hardware_spi hardware_i2c pololu_zumo_2040_robot)
+pico_enable_stdio_usb(zumo_rapido 1)
+pico_enable_stdio_uart(zumo_rapido 0)
+pico_add_extra_outputs(zumo_rapido)
+
 # medicion del angulo alfa (parte E)
 add_executable(alpha_angle alpha_angle.c)
 target_include_directories(alpha_angle PRIVATE ${CMAKE_CURRENT_LIST_DIR})

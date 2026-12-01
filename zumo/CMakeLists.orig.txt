@@ -1,0 +1,54 @@
+cmake_minimum_required(VERSION 3.13)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# == DO NOT EDIT THE FOLLOWING LINES for the Raspberry Pi Pico VS Code Extension to work ==
+if(WIN32)
+    set(USERHOME $ENV{USERPROFILE})
+else()
+    set(USERHOME $ENV{HOME})
+endif()
+set(sdkVersion 2.3.1)
+set(toolchainVersion 15_2_Rel1)
+set(picotoolVersion 2.3.1)
+set(picoVscode ${USERHOME}/.pico-sdk/cmake/pico-vscode.cmake)
+if (EXISTS ${picoVscode})
+    include(${picoVscode})
+endif()
+# ====================================================================================
+set(PICO_BOARD pololu_zumo_2040_robot CACHE STRING "Board type")
+
+# cambiar si la libreria de pololu esta en otra carpeta
+set(ZUMO_LIB ${CMAKE_CURRENT_LIST_DIR}/pololu_zumo_2040_robot CACHE PATH "Pololu library")
+
+include(pico_sdk_import.cmake)
+project(zumo_waypoints C CXX ASM)
+pico_sdk_init()
+
+add_subdirectory(${ZUMO_LIB} pololu_zumo_2040_robot)
+
+# programas que usan la camara por CAN:
+#   zumo_parte_a   parte A, avanza 50 cm
+#   zumo_capturar  parte B, imprime los waypoints para waypoints.h
+#   zumo_waypoints partes C y D, vuelta completa
+add_executable(zumo_waypoints main.c route.c camera.c mcp2515.c)
+add_executable(zumo_parte_a main.c route.c camera.c mcp2515.c)
+target_compile_definitions(zumo_parte_a PRIVATE SOLO_PARTE_A=1)
+add_executable(zumo_capturar capturar.c route.c camera.c mcp2515.c)
+foreach(t zumo_waypoints zumo_parte_a zumo_capturar)
+    target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+    target_link_libraries(${t} pico_stdlib hardware_spi pololu_zumo_2040_robot)
+    pico_enable_stdio_usb(${t} 1)
+    pico_enable_stdio_uart(${t} 0)
+    pico_add_extra_outputs(${t})
+endforeach()
+
+# medicion del angulo alfa (parte E)
+add_executable(alpha_angle alpha_angle.c)
+target_include_directories(alpha_angle PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+target_link_libraries(alpha_angle pico_stdlib pololu_zumo_2040_robot)
+pico_enable_stdio_usb(alpha_angle 1)
+pico_enable_stdio_uart(alpha_angle 0)
+pico_add_extra_outputs(alpha_angle)
