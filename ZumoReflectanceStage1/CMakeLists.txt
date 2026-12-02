@@ -57,3 +57,15 @@ target_include_directories(ZumoReflectanceStage1 PRIVATE
 )
 
 pico_add_extra_outputs(ZumoReflectanceStage1)
+
+# Pruebas de la zona de grises: 1 = radio, 2 = angulo alfa
+# cargar con: picotool load build/test_radio.elf -fx  (o test_alfa.elf)
+foreach(prueba test_radio test_alfa)
+    add_executable(${prueba} ${prueba}.c pruebas_comun.c)
+    pico_set_program_name(${prueba} "${prueba}")
+    pico_enable_stdio_uart(${prueba} 0)
+    pico_enable_stdio_usb(${prueba} 1)
+    target_link_libraries(${prueba} pico_stdlib pico_stdio_usb hardware_gpio hardware_sync)
+    target_include_directories(${prueba} PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+    pico_add_extra_outputs(${prueba})
+endforeach()
