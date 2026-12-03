@@ -22,6 +22,10 @@ static int dma_chan;
 tasklog_isr_t tl_mic_dma;              // lo reporta el nucleo que detecta
 #endif
 
+#ifdef ADQ_HOOK_ISR
+void adq_hook_isr(void);                // LocalPositioning_rtos: despierta la tarea
+#endif
+
 static void dma_irq_handler(void) {
     LOG_ISR_MARK(tl_mic_dma);
     dma_hw->ints0 = 1u << dma_chan;     // limpiar bandera de IRQ
@@ -31,6 +35,9 @@ static void dma_irq_handler(void) {
     dma_channel_set_write_addr(dma_chan, buf[buf_actual], true);
     if (buf_lleno != -1) n_perdidos++;  // el main no leyo el anterior
     buf_lleno = terminado;
+#ifdef ADQ_HOOK_ISR
+    adq_hook_isr();
+#endif
 }
 
 void adq_iniciar(void) {

@@ -14,6 +14,7 @@
 // (para comparar las dos corridas en el dashboard).
 #include <stdio.h>
 #include <math.h>
+#include <string.h>
 #include "pico/stdlib.h"
 #include <pololu_zumo_2040_robot.h>
 #include "camera.h"
@@ -26,7 +27,10 @@
 #include "vuelta_rapida.h"
 #include "sensores.h"
 #include "control_giro.h"
+#include "zumbador.h"
 #include "../common/tasklog.h"
+#include "../common/zumo_can.h"
+#include "mcp2515.h"
 #if TASK_LOG
 extern tasklog_isr_t tl_encoder;   // sensores.c
 #endif
@@ -77,6 +81,42 @@ static void anotar_paro(const char *motivo) {
     paro_x = cam.x;
     paro_y = cam.y;
     paro_ang = cam_ang_deg;
+}
+
+// ---------------- telemetria para el dashboard (por CAN a la Pico) ----------------
+
+static float tel_v = 0.0f, tel_w = 0.0f;   // ultimo comando a los motores
+
+// No espera a que salga el mensaje: si la Pico esta apagada no frena el lazo.
+// Si el anterior sigue pendiente se descarta.
+static void enviar_telemetria(void) {
+    int estado = fase;
+    if (fase == ESPERANDO) {
+        if (strncmp(ultimo_paro, "off track", 9) == 0 || strncmp(ultimo_paro, "fast lap off", 12) == 0)
+            estado = ZT_OFF_TRACK;
+        else if (strncmp(ultimo_paro, "button", 6) == 0) estado = ZT_STOPPED;
+        else if (strncmp(ultimo_paro, "could not", 9) == 0) estado = ZT_ALIGN_FAILED;
+    } else if (!cam_fresca()) {
+        estado = ZT_NO_CAMERA;
+    }
+    bool en_ruta = fase == IDA || fase == TRABAJO || fase == REGRESO;
+    int16_t e = en_ruta ? (int16_t)ruta.error_lat : 0;
+    int16_t v = (int16_t)tel_v;
+    int16_t w = (int16_t)(tel_w * 1000.0f);
+    uint8_t d[ZUMO_DLC] = {
+        (uint8_t)estado, (uint8_t)((campo & 0x0F) | (zumbador_zona() << 4)),
+        (uint8_t)e, (uint8_t)((uint16_t)e >> 8),
+        (uint8_t)v, (uint8_t)((uint16_t)v >> 8),
+        (uint8_t)w, (uint8_t)((uint16_t)w >> 8),
+    };
+
+    if (mcp2515_read_register(MCP2515_TXB0CTRL) & 0x08)
+        mcp2515_modify_register(MCP2515_TXB0CTRL, 0x08, 0x00);
+    mcp2515_write_register(MCP2515_TXB0SIDH, CAN_ID_ZUMO >> 3);
+    mcp2515_write_register(MCP2515_TXB0SIDL, (CAN_ID_ZUMO & 0x07) << 5);
+    mcp2515_write_register(MCP2515_TXB0DLC, ZUMO_DLC);
+    for (int i = 0; i < ZUMO_DLC; i++) mcp2515_write_register(MCP2515_TXB0D0 + i, d[i]);
+    mcp2515_modify_register(MCP2515_TXB0CTRL, 0x08, 0x08);   // pedir envio
 }
 
 // ---------------- preparacion ----------------
@@ -188,12 +228,15 @@ static void mover(float v, float w) {
     float izq, der;
     ruedas(v, w, &izq, &der);
     motors_set_speeds((int32_t)(izq / MMS_POR_UNIDAD), (int32_t)(der / MMS_POR_UNIDAD));
+    tel_v = v;
+    tel_w = w;
     hist_guardar(&hist, (izq + der) / 2.0f, (der - izq) / ANCHO_ORUGAS_MM);
 }
 
 static void parar(void) {
     motors_set_speeds(0, 0);
     ruta.v = 0.0f;
+    tel_v = tel_w = 0.0f;
     hist_guardar(&hist, 0.0f, 0.0f);
 }
 
@@ -233,6 +276,7 @@ int main(void) {
     motors_init();
     motors_set_speeds(0, 0);
     camera_init();
+    zumbador_init();
 #if VUELTA_RAPIDA
     vuelta_rapida_init();       // el robot debe estar quieto al prender
 #endif
@@ -280,6 +324,11 @@ int main(void) {
         float mag, snr;
         int tono = tono_tomar(&mag, &snr);
         if (tono != 0) LOG_TASK("tone_command_rx");
+
+        // pitidos solo mientras se trabaja el campo B; va antes de cualquier
+        // continue para que el zumbador nunca se quede prendido
+        zumbador_paso(fase == TRABAJO && campo == 2);
+        if (ciclo % 10 == 5) enviar_telemetria();
 
         // ---- esperando el tono en el granero ----
         if (fase == ESPERANDO) {
@@ -347,6 +396,7 @@ int main(void) {
         pose_t pose = hist_predecir(&hist, cam, edad + LATENCIA_S, DT_S, CAM_HAND);
         float v = 0.0f, w = 0.0f;
         float t;
+        if (fase == TRABAJO && campo == 2) zumbador_posicion(pose.x, pose.y);
 
 #if VUELTA_RAPIDA
         // girar en su lugar en P14, quedarse quieto y arrancar la vuelta rapida
@@ -378,6 +428,9 @@ int main(void) {
                 continue;
             }
             empezar(TRABAJO);
+            // la vuelta rapida no manda telemetria, se avisa antes de entrar
+            sleep_ms(5);
+            enviar_telemetria();
             vr_resultado_t r = vuelta_rapida_correr(&boton_a, &boton_b, &puntos_hechos);
             parar();
             tono_tomar(NULL, NULL);     // los tonos durante la vuelta se descartan

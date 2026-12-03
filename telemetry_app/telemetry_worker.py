@@ -23,6 +23,7 @@ TONE_HZ = {1: 900.0, 2: 1200.0}
 # nombre que imprime zumo_mision -> texto del indicador
 PHASES = {"WAIT": "IDLE", "GO": "FOLLOWING_WAYPOINT", "WORK": "FOLLOWING_WAYPOINT",
           "RETURN": "FOLLOWING_WAYPOINT", "ALIGN": "ALIGNING", "SETTLE": "SETTLING"}
+IRR_NAMES = {1: "lightest", 2: "light", 3: "dark", 4: "darkest"}
 
 
 # ---------------------------------------------------------------- adaptadores
@@ -108,16 +109,27 @@ class SimAdapter(Adapter):
         self.seq = 0
         self.v = self.w = self.e = 0.0
         self.out = []
+        self.field = "A"
+        self.irrigation = route.IrrigationMap()
+        self.gray = route.gray_route()
+        self.to_barn_b = False
         self._phase("WAIT", [])
         self.next = time.monotonic()
 
     def _phase(self, name, segs):
         self.phase, self.segs, self.i, self.t_phase = name, segs, 0, self.t
         self.toned = False
-        self.out.append(f"PHASE {name} (field A)")
+        self.out.append(f"PHASE {name} (field {self.field})")
 
     def _line_to(self, x, y):
         return [route.Segment(self.x, self.y, x, y)]
+
+    def _via(self, *points):
+        return route.build_path([(self.x, self.y, 0.0)] + [(x, y, 0.0) for x, y in points])
+
+    def _tone(self):
+        self.out.append("TONE field %s received (mag=%.1f, snr=%.0f dB)"
+                        % (self.field, self.rnd.uniform(40, 90), self.rnd.uniform(12, 24)))
 
     def _follow(self):
         """Un paso del control de route.c. Devuelve True al terminar la ruta."""
@@ -148,26 +160,32 @@ class SimAdapter(Adapter):
         if self.phase == "WAIT":
             self.v = self.w = 0.0
             if dt_phase > 2.0:
-                self.out.append("TONE field A received (mag=%.1f, snr=%.0f dB)"
-                                % (self.rnd.uniform(40, 90), self.rnd.uniform(12, 24)))
-                self._phase("GO", self._line_to(*self.wps[0][1:3]))
+                self._tone()
+                start = self.wps[0][1:3] if self.field == "A" else self.gray[0][:2]
+                self._phase("GO", self._line_to(*start))
         elif self.phase == "GO":
             if self._follow():
                 self.v = 0.0
-                self._phase("ALIGN", [])
+                if self.field == "A":
+                    self._phase("ALIGN", [])
+                else:
+                    self._phase("WORK", route.build_path(self.gray))
         elif self.phase == "ALIGN":
             err = route.wrap_pi(math.pi / 2 - self.th)
             self.v, self.w = 0.0, max(-2.5, min(2.5, 3 * err))
             if abs(err) < 0.04:
                 self._phase("WORK", route.build_lap(self.wps))
         elif self.phase == "WORK":
-            if dt_phase > 8 and not self.toned:     # un tono a media mision se ignora
+            if self.field == "A" and dt_phase > 8 and not self.toned:   # tono a media mision, se ignora
                 self.toned = True
                 self.out += ["TONE CAN TX OK field=2 seq=7 mag=31.5 snr=9 dB",
                              "Tone ignored, mission in progress"]
             if self._follow():
                 self.v = self.w = 0.0
-                self._phase("SETTLE", [])
+                if self.field == "A":
+                    self._phase("SETTLE", [])
+                else:
+                    self._phase("RETURN", self._line_to(*route.BARN_B))
         elif self.phase == "SETTLE":
             self.v = self.w = 0.0
             if dt_phase > 0.5:
@@ -176,7 +194,18 @@ class SimAdapter(Adapter):
             if self._follow():
                 self.v = self.w = 0.0
                 self.out.append("BACK IN BARN, total time=%.2f s" % self.t)
-                self._phase("WAIT", [])
+                if self.field == "A" and not self.to_barn_b:
+                    # igual que el firmware: del granero A se va solo al granero B
+                    self.field, self.to_barn_b = "B", True
+                    self._phase("RETURN", self._via(route.PASS_L, route.PASS_R, route.BARN_B))
+                elif self.to_barn_b:
+                    self.to_barn_b = False
+                    self._phase("WAIT", [])
+                else:                       # fin del campo B, vuelve a empezar en el granero A
+                    self.field = "A"
+                    self.x, self.y = route.BARN_A
+                    self.th = -math.pi / 2
+                    self._phase("WAIT", [])
 
         # las orugas patinan un poco, si no la simulacion sale perfecta
         slip = self.rnd.gauss(0, 0.35) if self.v else 0.0
@@ -186,7 +215,12 @@ class SimAdapter(Adapter):
 
         half = self.w * route.TRACK_WIDTH_MM / 2
         self.seq += 1
+        if self.field == "B" and self.phase == "WORK":
+            level = self.irrigation.update(self.x, self.y)
+        else:
+            level = self.irrigation.level = 0
         line = json.dumps({
+            "field": self.field, "irr": level,
             "seq": self.seq, "t": round(self.t, 3), "state": self.phase,
             "x": round(self.x, 1), "y": round(self.y, 1),
             "ang": round(math.degrees(self.th), 2), "e": round(self.e, 1),
@@ -234,6 +268,7 @@ RE_TONE_Z = re.compile(r"TONE field ([AB]) received \(mag=%s, snr=%s dB\)" % (NU
 RE_TONE_P = re.compile(r"(?:TONE CAN TX \w+|CMD) field=([12]) seq=\d+ mag=%s snr=%s dB" % (NUM, NUM))
 RE_PHASE = re.compile(r"PHASE ([A-Z]+)(?: \(field ([AB])\))?")
 RE_POINT = re.compile(r"WORK point (\d+)/(\d+) done")
+RE_ZONE = re.compile(r"BEEP_ZONE ([1-4])\b")
 
 EVENTS = (("Stopped by user", "STOPPED"), ("LPdata timeout", "NO_CAMERA"),
           ("OFF TRACK", "OFF_TRACK"), ("MCP2515 not", "CAN_ERROR"), ("MCP2515 lost", "CAN_ERROR"),
@@ -241,7 +276,7 @@ EVENTS = (("Stopped by user", "STOPPED"), ("LPdata timeout", "NO_CAMERA"),
           ("BACK IN BARN", "DONE"), ("MISSION DONE", "DONE"))
 
 CSV_FIELDS = ("seq", "t", "state", "x", "y", "ang", "e", "v", "w", "vl", "vr", "tone", "mag", "snr")
-NUMERIC = tuple(f for f in CSV_FIELDS if f != "state")
+NUMERIC = tuple(f for f in CSV_FIELDS if f != "state") + ("irr",)
 
 
 class Parser:
@@ -261,6 +296,8 @@ class Parser:
         if line.startswith("G,"):
             return self._goertzel(line)
 
+        if m := RE_ZONE.match(line):
+            return dict(irr=int(m[1]))
         if line.startswith("TRAJ"):
             m = RE_TRAJ.match(line)
             if not m:
@@ -309,7 +346,11 @@ class Parser:
             raise BadPacket("x and y must come together")
         if d.get("state"):
             out["state"] = str(d["state"]).upper()
-        for k in ("seq", "tone"):
+        if d.get("field") in ("A", "B"):
+            out["field"] = d["field"]
+        if "irr" in out and out["irr"] not in (0, 1, 2, 3, 4):
+            raise BadPacket("irr")
+        for k in ("seq", "tone", "irr"):
             if k in out:
                 out[k] = int(out[k])
         return out

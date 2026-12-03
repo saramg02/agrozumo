@@ -162,3 +162,72 @@ class LapTracker:
                 self.error = lateral
             break
         return self.error
+
+
+# ---------------------------------------------------------------- campo B (gris)
+
+ZUMO_DIR = WAYPOINTS_H.parent
+BARN_B = (670.0, -1070.0)   # mision.h
+PASS_L, PASS_R = (-680.0, -40.0), (680.0, -40.0)
+
+
+def _read(name):
+    try:
+        return (ZUMO_DIR / name).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _define(text, name, default):
+    m = re.search(r"#define\s+%s\s+(-?\d+(?:\.\d+)?)f?" % name, text)
+    return float(m[1]) if m else default
+
+
+_MISION = _read("mision.h")
+WHITE_X = _define(_MISION, "ESQ_BLANCA_X", 540.0)
+WHITE_Y = _define(_MISION, "ESQ_BLANCA_Y", -1130.0)
+GRAY_SIDE = _define(_MISION, "GRIS_LADO_MM", 1150.0)
+GRAY_MARGIN = _define(_MISION, "GRIS_MARGEN_MM", 150.0)
+PASS_SEP = _define(_MISION, "PASADA_SEP_MM", 170.0)
+
+
+class IrrigationMap:
+    """Nivel 1 (claro) a 4 (oscuro), igual que zumo/zumbador.c: manda la zona del
+    punto etiquetado mas cercano, con histeresis. Los puntos se leen de ese archivo."""
+    IMG_X, IMG_Y, IMG_SIDE, HYSTERESIS = 516.0, 513.0, 503.0, 40.0
+
+    def __init__(self):
+        found = re.findall(r"\{\s*(\d+)\s*,\s*(\d+)\s*,\s*([1-4])\s*\}", _read("zumbador.c"))
+        k = GRAY_SIDE / self.IMG_SIDE
+        self.points = [(WHITE_X - (self.IMG_X - int(px)) * k, WHITE_Y + (self.IMG_Y - int(py)) * k, int(z))
+                       for px, py, z in found]
+        self.level = 0
+
+    def update(self, x, y):
+        if not self.points:
+            return 0
+        d = {}
+        for wx, wy, z in self.points:
+            d[z] = min(d.get(z, math.inf), math.hypot(x - wx, y - wy))
+        best = min(d, key=d.get)
+        if not self.level or (best != self.level and d[best] + self.HYSTERESIS < d[self.level]):
+            self.level = best
+        return self.level
+
+
+def gray_route():
+    """Pasadas del campo B, igual que fert_armar_pasadas() en fertilizar.c."""
+    first = WHITE_X - GRAY_MARGIN
+    n = max(1, min(12, int((first - (WHITE_X - GRAY_SIDE + GRAY_MARGIN)) // PASS_SEP) + 1))
+    low, high = WHITE_Y + GRAY_MARGIN, WHITE_Y + GRAY_SIDE - GRAY_MARGIN
+    wps = []
+    for i in range(n):
+        x, up = first - i * PASS_SEP, i % 2 == 0
+        wps.append((x, low if up else high, 0.0))
+        wps.append((x, high if up else low, 0.0 if i == n - 1 else (180.0 if up else -180.0)))
+    return wps
+
+
+def build_path(wps):
+    """Camino abierto: lista de (x, y, giro)."""
+    return [Segment(a[0], a[1], b[0], b[1], math.radians(a[2])) for a, b in zip(wps, wps[1:])]

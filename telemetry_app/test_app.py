@@ -38,6 +38,12 @@ def test_parser():
     assert p("WAIT cam=OK x=-680 y=1040 mode=VARIABLE")["x"] == -680
     assert p("OFF TRACK in phase WORK, error=160 mm. Waiting for a tone")["state"] == "OFF_TRACK"
     assert p("MCP2515 OK (500 kbps, NORMAL)") is None
+    assert p("BEEP_ZONE 3 x=100 y=-500") == {"irr": 3}
+    # igual que lo arma la Pico (LocalPositioning.c, mandar_dashboard)
+    d = p('{"seq":3,"t":12.50,"x":200,"y":-700,"ang":90.0,"state":"WORK","irr":2,"field":"B",'
+          '"e":-3,"v":150,"w":0.020}')
+    assert (d["irr"], d["field"], d["state"], d["w"]) == (2, "B", "WORK", 0.02)
+    assert p('{"seq":4,"t":12.60}') == {"seq": 4, "t": 12.6} and bad('{"irr":7}')
     csv = "ZT,5,1.2,WORK,-375,300,90,-4,220,0.1,215,225,0,,"
     x = 0
     for b in csv.encode():
@@ -80,11 +86,31 @@ def test_sim_lap():
                 if e is not None:
                     worst = max(worst, abs(e))
                     assert abs(e - p["e"]) < 15, (e, p)
-    assert phases == ["WAIT", "GO", "ALIGN", "WORK", "SETTLE", "RETURN", "WAIT"], phases
+    assert phases == ["WAIT", "GO", "ALIGN", "WORK", "SETTLE", "RETURN", "RETURN", "WAIT"], phases
     times = [tr.reached[i] for i in range(14)]
     assert times == sorted(times)
     print(f"  vuelta simulada: {times[-1]:.1f} s, error lateral max {worst:.0f} mm")
     assert worst < 60
+
+
+def test_irrigation():
+    m = route.IrrigationMap()
+    assert len(m.points) > 25
+    def level(x, y):
+        m.level = 0
+        return m.update(x, y)
+    side = route.GRAY_SIDE
+    assert level(route.WHITE_X - 60, route.WHITE_Y + 60) == 1               # esquina clara
+    assert level(route.WHITE_X - side + 80, route.WHITE_Y + side - 80) == 4  # esquina oscura
+    sim, ps = SimAdapter(realtime=False, faults=False), Parser()
+    sim.open()
+    seen, field_a = set(), set()
+    while sim.t < 200:
+        for line in sim.read_lines():
+            p = ps.parse(line)
+            if p and "irr" in p and "x" in p:
+                (seen if p["field"] == "B" else field_a).add(p["irr"])
+    assert seen == {0, 1, 2, 3, 4} and field_a == {0}, (seen, field_a)
 
 
 def test_deriver():
@@ -157,7 +183,7 @@ def test_window(shot=None):
 
 
 if __name__ == "__main__":
-    for f in (test_parser, test_calibration, test_sim_lap, test_deriver):
+    for f in (test_parser, test_calibration, test_sim_lap, test_irrigation, test_deriver):
         f()
         print("ok", f.__name__)
     test_window(sys.argv[1] if len(sys.argv) > 1 else None)

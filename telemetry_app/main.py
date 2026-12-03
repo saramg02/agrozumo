@@ -13,11 +13,13 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGrid
 
 import route
 from map_widget import CalibrationDialog, MapWidget
-from telemetry_worker import PHASES, TONE_HZ, TelemetryWorker, make_adapter
+from telemetry_worker import IRR_NAMES, PHASES, TONE_HZ, TelemetryWorker, make_adapter
 
 BLUE, ORANGE, AQUA = "#3987e5", "#d95926", "#199e70"
 GOOD, STALE, BAD, GRAY, ACTIVE = "#087808", "#8a5a00", "#b32d2d", "#55544f", "#1c5cab"
 WINDOW_S = 20.0
+# claro a oscuro, como el tapete
+IRR_COLOR = {1: "#b7d3f6", 2: "#6da7ec", 3: "#2a78d6", 4: "#184f95"}
 TONE_LABEL = {0: "Idle", 1: "Start field A", 2: "Start field B"}
 
 STATE_COLOR = {"FOLLOWING_WAYPOINT": ACTIVE, "MOVING": ACTIVE, "ALIGNING": ACTIVE,
@@ -139,7 +141,7 @@ class LivePlot(pg.PlotWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, source="Simulation", udp_port=5000, serial_port=""):
+    def __init__(self, source="Simulation", udp_port=5001, serial_port=""):
         super().__init__()
         self.setWindowTitle("Zumo tractor telemetry")
         self.resize(1500, 900)
@@ -237,6 +239,20 @@ class MainWindow(QMainWindow):
         self.state_detail = label("", "muted")
         row.addWidget(self.badge)
         row.addWidget(self.state_detail, 1)
+        lay.addLayout(row)
+        rl.addWidget(c)
+
+        c, lay = card("Irrigation level, track B (1 = lightest gray, 4 = darkest)")
+        row = QHBoxLayout()
+        self.irr_text = label("-", "big")
+        self.irr_text.setMinimumWidth(170)
+        row.addWidget(self.irr_text)
+        self.irr_blocks = []
+        for n in range(1, 5):
+            b = label(str(n), "badge")
+            b.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            row.addWidget(b, 1)
+            self.irr_blocks.append(b)
         lay.addLayout(row)
         rl.addWidget(c)
 
@@ -378,6 +394,7 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------- datos
     def _reset_live(self):
         self.state, self.field = None, None
+        self._show_irrigation(0)
         self.last = {}
         self.calc = set()
         self.last_pt = time.monotonic()
@@ -438,6 +455,16 @@ class MainWindow(QMainWindow):
                 detail.append(f"field {self.field}")
             self._set_state(PHASES.get(s, s), ", ".join(detail))
 
+    def _show_irrigation(self, level):
+        self.irr = level
+        self.irr_text.setText(f"Level {level}  {IRR_NAMES[level]}" if level else "-")
+        for n, b in enumerate(self.irr_blocks, 1):
+            if n <= level:
+                ink = "#0b0b0b" if n < 3 else "#ffffff"
+                b.setStyleSheet(f"background: {IRR_COLOR[n]}; color: {ink};")
+            else:
+                b.setStyleSheet("background: #2c2c2a; color: #77766f;")
+
     def _show_tone(self, tone, mag, snr):
         self.tone_hz.setText(f"{TONE_HZ[tone]:.0f} Hz" if tone in TONE_HZ else "- Hz")
         self.tone_name.setText(TONE_LABEL.get(tone, f"Unknown ({tone})"))
@@ -454,12 +481,17 @@ class MainWindow(QMainWindow):
     def _handle(self, p, now):
         t = p["pt"]
         self.last_pt = max(self.last_pt, t)
-        if p.get("phase_start") and p["state"] == "WORK" and self.state != "WORK":
+        if p.get("phase_start") and p["state"] == "WORK" and self.state != "WORK" and p.get("field") != "B":
             self.tracker.reset()
         if "state" in p:
             self.state = p["state"]
         if p.get("field"):
             self.field = p["field"]
+        if "irr" in p:
+            if p["irr"] != self.irr:
+                self._show_irrigation(p["irr"])
+        elif self.irr and p.get("state", "WORK") != "WORK":
+            self._show_irrigation(0)         # por serial el nivel solo llega cuando cambia
         if "points" in p and p["points"][1] == len(self.tracker.segs) and self.field != "B":
             self.tracker.mark_up_to(p["points"][0], t)
 
@@ -555,7 +587,8 @@ def setup_app():
 def main():
     ap = argparse.ArgumentParser(description="Zumo tractor telemetry dashboard")
     ap.add_argument("--source", choices=["Simulation", "UDP", "Serial"], default="Simulation")
-    ap.add_argument("--udp-port", type=int, default=5000)
+    ap.add_argument("--udp-port", type=int, default=5001,
+                    help="5001 = robot telemetry from the Pico, 5000 = camera only")
     ap.add_argument("--serial-port", default="", help="for example COM5")
     a = ap.parse_args()
     app = setup_app()

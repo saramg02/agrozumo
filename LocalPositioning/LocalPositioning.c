@@ -13,6 +13,7 @@
 #include "detector.h"
 #include "tono_can.h"
 #include "../common/tasklog.h"
+#include "../common/zumo_can.h"
 #if TASK_LOG
 extern tasklog_isr_t tl_mic_dma;   // Microfono/adquisicion.c
 #endif
@@ -40,6 +41,10 @@ typedef struct {
 // Written by the UDP callback, read by the main loop (single core, polled).
 static volatile bool lpdata_fresh = false;
 static lpdata_t lpdata;
+// ultima pose para el dashboard
+static lpdata_t pose_dash;
+static absolute_time_t t_pose;
+static bool hay_pose = false;
 
 // Reads the number following `key` (e.g. "\"x\":") in a JSON line.
 static bool json_get_float(const char *json, const char *key, float *out) {
@@ -132,8 +137,78 @@ static void on_udp_packet(void *arg, struct udp_pcb *pcb, struct pbuf *p,
         if (parse_lpdata(buf, &lp)) {
             lpdata = lp;
             lpdata_fresh = true;
+            pose_dash = lp;
+            t_pose = get_absolute_time();
+            hay_pose = true;
         }
     }
+}
+
+// ---------------- Telemetria al dashboard ----------------
+// Cada 100 ms manda por UDP broadcast (puerto 5001) un JSON con la pose de la
+// camara, lo que reporta el Zumo por CAN (ID 0x300) y el ultimo tono.
+#define DASHBOARD_PORT     5001
+#define DASH_PERIOD_MS     100
+
+static absolute_time_t t_zumo;
+static bool hay_zumo = false;
+static uint8_t zumo[ZUMO_DLC];
+static int tono_campo = 0, tono_envios = 0;   // se repite 3 veces por si se pierde
+static double tono_mag = 0.0, tono_snr = 0.0;
+
+static void revisar_zumo(void) {
+    can_frame_t f;
+    while (mcp2515_read_message(&f)) {
+        if (f.id != CAN_ID_ZUMO || f.dlc != ZUMO_DLC || f.data[0] >= ZT_N) continue;
+        memcpy(zumo, f.data, ZUMO_DLC);
+        t_zumo = get_absolute_time();
+        hay_zumo = true;
+    }
+}
+
+static void mandar_dashboard(struct udp_pcb *pcb) {
+    static const char *ESTADOS[ZT_N] = { "WAIT", "GO", "WORK", "RETURN", "ALIGN", "SETTLE",
+                                         "NO_CAMERA", "OFF_TRACK", "STOPPED", "ALIGN_FAILED" };
+    static unsigned long seq = 0;
+    char s[256];
+    absolute_time_t ahora = get_absolute_time();
+    int n = snprintf(s, sizeof(s), "{\"seq\":%lu,\"t\":%.2f", seq++,
+                     to_us_since_boot(ahora) / 1e6);
+
+    if (hay_pose && absolute_time_diff_us(t_pose, ahora) < 500000)
+        n += snprintf(s + n, sizeof(s) - n, ",\"x\":%.0f,\"y\":%.0f,\"ang\":%.1f",
+                      pose_dash.x_m * 1000.0f, pose_dash.y_m * 1000.0f, pose_dash.angle_deg);
+
+    if (hay_zumo) {
+        int64_t edad = absolute_time_diff_us(t_zumo, ahora);
+        int estado = zumo[0], campo = zumo[1] & 0x0F, riego = zumo[1] >> 4;
+        // en la vuelta rapida el Zumo no manda nada, se mantiene el ultimo estado
+        bool vuelta = estado == ZT_WORK && campo == 1 && edad < 60000000;
+        if (edad < 1000000 || vuelta)
+            n += snprintf(s + n, sizeof(s) - n, ",\"state\":\"%s\",\"irr\":%d%s",
+                          ESTADOS[estado], riego,
+                          campo == 1 ? ",\"field\":\"A\"" : campo == 2 ? ",\"field\":\"B\"" : "");
+        if (edad < 500000)
+            n += snprintf(s + n, sizeof(s) - n, ",\"e\":%d,\"v\":%d,\"w\":%.3f",
+                          (int16_t)(zumo[2] | zumo[3] << 8), (int16_t)(zumo[4] | zumo[5] << 8),
+                          (int16_t)(zumo[6] | zumo[7] << 8) / 1000.0);
+    }
+
+    if (tono_envios > 0) {
+        tono_envios--;
+        n += snprintf(s + n, sizeof(s) - n, ",\"tone\":%d,\"mag\":%.1f,\"snr\":%.0f",
+                      tono_campo, tono_mag, tono_snr);
+    }
+    n += snprintf(s + n, sizeof(s) - n, "}");
+
+    cyw43_arch_lwip_begin();
+    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)n, PBUF_RAM);
+    if (p != NULL) {
+        memcpy(p->payload, s, n);
+        udp_sendto(pcb, p, IP_ADDR_BROADCAST, DASHBOARD_PORT);
+        pbuf_free(p);
+    }
+    cyw43_arch_lwip_end();
 }
 
 // ---------------- CAN ----------------
@@ -201,6 +276,10 @@ static void revisar_tonos(void) {
         double mag = (double)((msg >> 16) & 0xFFFF) / 10.0;
         can_frame_t f = tono_a_frame(campo, secuencia++, mag, snr);
         bool ok = mcp2515_send_message(&f);
+        tono_campo = campo;
+        tono_mag = mag;
+        tono_snr = snr;
+        tono_envios = 3;
         printf("TONE CAN TX %s field=%d seq=%u mag=%.1f snr=%.0f dB\n",
                ok ? "OK" : "FAILED", campo, f.data[1], mag, snr);
     }
@@ -248,6 +327,9 @@ int main(void) {
     struct udp_pcb *pcb = udp_new();
     udp_bind(pcb, IP_ADDR_ANY, TELEMETRY_PORT);
     udp_recv(pcb, on_udp_packet, NULL);
+    struct udp_pcb *pcb_dash = udp_new();
+    ip_set_option(pcb_dash, SOF_BROADCAST);
+    absolute_time_t next_dash = make_timeout_time_ms(DASH_PERIOD_MS);
 
     absolute_time_t next_send = make_timeout_time_ms(LPDATA_PERIOD_MS);
     while (true) {
@@ -255,7 +337,12 @@ int main(void) {
         cyw43_arch_poll();
         cyw43_arch_wait_for_work_until(make_timeout_time_ms(1));
         revisar_tonos();
+        revisar_zumo();
         revisar_can();
+        if (time_reached(next_dash)) {
+            next_dash = make_timeout_time_ms(DASH_PERIOD_MS);
+            mandar_dashboard(pcb_dash);
+        }
 
         if (absolute_time_diff_us(get_absolute_time(), next_send) <= 0) {
             next_send = make_timeout_time_ms(LPDATA_PERIOD_MS);
