@@ -8,6 +8,7 @@
 //              el mapa de prescripcion (claro = baja, gris = media, oscuro = alta)
 //              Cuenta los puntos de trabajo completados (REQ-CAM-06)
 // 4) REGRESO:  Dijkstra de la salida del campo a su granero (REQ-CAM-07)
+// Despues del campo A se va solo al granero B y ahi espera el tono (IR_A_GRANERO_B).
 // Luego vuelve a ESPERANDO y acepta otro tono. Boton A o B = paro y espera.
 // En ESPERANDO, el boton A cambia el modo de dosis del campo B: VARIABLE <-> FIJA
 // (para comparar las dos corridas en el dashboard).
@@ -23,9 +24,19 @@
 #include "dijkstra.h"
 #include "fertilizar.h"
 #include "vuelta_rapida.h"
+#include "sensores.h"
+#include "control_giro.h"
+#include "../common/tasklog.h"
+#if TASK_LOG
+extern tasklog_isr_t tl_encoder;   // sensores.c
+#endif
 
 #define DT_MS  10
 #define DT_S   (DT_MS / 1000.0f)
+
+// velocidades entre granero y campo (IDA y REGRESO), mismo formato que PERFIL.
+// Si se pasa de P14 bajar el primer valor a 300
+#define PERFIL_TRASLADO  { 400.0f, 240.0f, 200.0f, 700.0f, 500.0f }
 
 // ojo: el CAN usa GP0-GP3, por eso no se usa la pantalla, los LEDs RGB ni el boton C
 
@@ -48,6 +59,25 @@ static modo_dosis_t modo_dosis = MODO_VARIABLE;
 static absolute_time_t t_fase;          // cuando empezo ALINEAR o REPOSO
 static absolute_time_t t_alineado;      // desde cuando esta quieto y alineado
 static bool alineado = false;
+static control_giro_t ctl_alinear;      // lazo del giroscopio para girar en P14
+
+// al terminar el campo A y llegar a su granero, se va solo al granero B y se
+// queda esperando el tono de 1200 Hz. 0 = se queda en el granero A
+#define IR_A_GRANERO_B 1
+#define PAUSA_A_B_MS   1000
+static bool seguir_b = false;           // en REPOSO: toca ir al granero B
+
+// por que termino o se detuvo la ultima mision, se repite en ESPERANDO para
+// poder conectar el USB despues y verlo. "none" = no ha corrido (o se reinicio)
+static const char *ultimo_paro = "none";
+static float paro_x, paro_y, paro_ang;
+
+static void anotar_paro(const char *motivo) {
+    ultimo_paro = motivo;
+    paro_x = cam.x;
+    paro_y = cam.y;
+    paro_ang = cam_ang_deg;
+}
 
 // ---------------- preparacion ----------------
 
@@ -80,6 +110,7 @@ static void armar_grafo(void) {
 
 // Ruta de Dijkstra desde la posicion actual. Devuelve false si ya esta en el destino.
 static bool armar_camino(int origen, int destino) {
+    LOG_TASK("route_dijkstra");
     int camino[DIJ_MAX_NODOS];
     float total = 0.0f;
     int m = dijkstra(N_NODOS, costo, origen, destino, camino, &total);
@@ -119,6 +150,7 @@ static void ir_a_trabajo(void) {
 #if VUELTA_RAPIDA
     if (campo == 1) {
         alineado = false;
+        control_giro_reset(&ctl_alinear);
         t_fase = get_absolute_time();
         empezar(ALINEAR);
         return;
@@ -137,11 +169,12 @@ static void ir_a_regreso(void) {
     int salida  = campo == 1 ? N_ENTRADA_A : N_SALIDA_B;
     int granero = campo == 1 ? N_GRANERO_A : N_GRANERO_B;
     if (armar_camino(salida, granero)) empezar(REGRESO);
-    else { printf("MISSION DONE\n"); fase = ESPERANDO; }
+    else { printf("MISSION DONE\n"); anotar_paro("mission done"); fase = ESPERANDO; }
 }
 
 static void ir_a_campo(int c) {
     campo = c;
+    seguir_b = false;
     int origen  = granero_mas_cercano();
     int destino = c == 1 ? N_ENTRADA_A : N_ENTRADA_B;
     if (armar_camino(origen, destino)) empezar(IDA);
@@ -151,6 +184,7 @@ static void ir_a_campo(int c) {
 // ---------------- motores ----------------
 
 static void mover(float v, float w) {
+    LOG_TASK("motor_control");
     float izq, der;
     ruedas(v, w, &izq, &der);
     motors_set_speeds((int32_t)(izq / MMS_POR_UNIDAD), (int32_t)(der / MMS_POR_UNIDAD));
@@ -161,6 +195,21 @@ static void parar(void) {
     motors_set_speeds(0, 0);
     ruta.v = 0.0f;
     hist_guardar(&hist, 0.0f, 0.0f);
+}
+
+// Gira en su lugar. El giroscopio sube la potencia si las orugas se atoran, y en
+// el historial se guarda lo que de verdad giro (no lo que se pidio).
+static void girar(float w_ref) {
+    if (!imu_ok()) {
+        // sin giroscopio: al menos 3 rad/s para que no se quede atorado
+        mover(0.0f, copysignf(fmaxf(fabsf(w_ref), 3.0f), w_ref));
+        return;
+    }
+    float w_med = giro_z();
+    float w_cmd = control_giro_paso(&ctl_alinear, w_ref, w_med, true, DT_S);
+    w_cmd = fminf(fmaxf(w_cmd, -W_MAX), W_MAX);
+    mover(0.0f, w_cmd);
+    hist.w[(hist.i - 1 + HIST_N) % HIST_N] = w_med;
 }
 
 // Campo gris: radio con la camara contra lectura de los sensores de linea.
@@ -178,6 +227,8 @@ static void registrar_gris(float t) {
 int main(void) {
     stdio_init_all();
     sleep_ms(2000);
+    LOG_WAIT_USB();
+    LOG_TASK("boot_main");
 
     motors_init();
     motors_set_speeds(0, 0);
@@ -194,6 +245,7 @@ int main(void) {
     armar_gris();
     armar_grafo();
     const perfil_t perfil = PERFIL;
+    const perfil_t perfil_traslado = PERFIL_TRASLADO;
 
     printf("Mission ready. Put the Zumo in a barn and play the tone: 900 Hz = field A, 1200 Hz = field B\n");
     printf("Field B = variable-rate fertilizing. Button A while waiting toggles VARIABLE/FIXED dose\n");
@@ -211,12 +263,23 @@ int main(void) {
         sleep_until(siguiente);
         ciclo++;
 
+        LOG_TASK("control_loop");
+        LOG_ISR_REPORT("encoder_isr", tl_encoder);
+        LOG_TASK("can_rx_poll");
         camera_leer(fase != ESPERANDO);
+#if TASK_LOG
+        static absolute_time_t cam_vista;
+        if (cam_fresca() && absolute_time_diff_us(cam_vista, cam_t) != 0) {
+            cam_vista = cam_t;
+            LOG_TASK("camera_pose_rx");
+        }
+#endif
         bool btn_a = button_check(&boton_a) == 1;
         bool btn_b = button_check(&boton_b) == 1;
         bool boton = btn_a || btn_b;
         float mag, snr;
         int tono = tono_tomar(&mag, &snr);
+        if (tono != 0) LOG_TASK("tone_command_rx");
 
         // ---- esperando el tono en el granero ----
         if (fase == ESPERANDO) {
@@ -248,9 +311,12 @@ int main(void) {
                     siguiente = get_absolute_time();
                 }
             }
-            if (ciclo % 100 == 0)
+            if (ciclo % 100 == 0) {
                 printf("WAIT cam=%s x=%.0f y=%.0f mode=%s\n", cam_fresca() ? "OK" : "--",
                        cam.x, cam.y, fert_nombre_modo(modo_dosis));
+                printf("LAST STOP: %s (x=%.0f y=%.0f ang=%.0f points=%d gyro=%s)\n", ultimo_paro,
+                       paro_x, paro_y, paro_ang, puntos_hechos, imu_ok() ? "OK" : "MISSING");
+            }
             continue;
         }
 
@@ -261,6 +327,7 @@ int main(void) {
             parar();
             yellow_led(false);
             fase = ESPERANDO;
+            anotar_paro("button");
             printf("Stopped by user, waiting for a tone\n");
             continue;
         }
@@ -287,6 +354,7 @@ int main(void) {
             if (absolute_time_diff_us(t_fase, get_absolute_time()) > ALINEAR_MAX_MS * 1000) {
                 parar();
                 yellow_led(false);
+                anotar_paro("could not align at P14");
                 printf("Could not align at P14. Waiting for a tone\n");
                 fase = ESPERANDO;
                 continue;
@@ -298,7 +366,7 @@ int main(void) {
             }
             if (!alineado) {
                 float mag_w = fminf(fmaxf(3.0f * fabsf(err), 1.5f), 2.5f);
-                mover(0.0f, CAM_HAND * copysignf(mag_w, err));
+                girar(CAM_HAND * copysignf(mag_w, err));
                 continue;
             }
             parar();
@@ -306,6 +374,7 @@ int main(void) {
             // ya quieto la foto es la pose actual, si no quedo bien se corrige
             if (fabsf(wrap_pi(vuelta_rapida_rumbo_inicial() - cam.th)) > 2.0f * ALINEAR_TOL) {
                 alineado = false;
+                control_giro_reset(&ctl_alinear);
                 continue;
             }
             empezar(TRABAJO);
@@ -319,6 +388,8 @@ int main(void) {
                 t_fase = get_absolute_time();
                 fase = REPOSO;
             } else {
+                anotar_paro(r == VR_DETENIDA ? "button in fast lap"
+                                             : "fast lap off track or too far from P14");
                 if (r == VR_DETENIDA) printf("Stopped by user, waiting for a tone\n");
                 yellow_led(false);
                 fase = ESPERANDO;
@@ -326,13 +397,26 @@ int main(void) {
             continue;
         }
         // la camara llega tarde: esperar quieto antes de planear el regreso
-        if (fase == REPOSO) {
+        if (fase == REPOSO && !seguir_b) {
             parar();
             if (absolute_time_diff_us(t_fase, get_absolute_time()) >= REPOSO_MS * 1000) ir_a_regreso();
             continue;
         }
 #endif
-        ruta_estado_t estado = ruta_paso(&ruta, pose, &perfil, DT_S, &v, &w);
+        // quieto en el granero A antes de salir solo al granero B
+        if (fase == REPOSO && seguir_b) {
+            parar();
+            if (absolute_time_diff_us(t_fase, get_absolute_time()) >= PAUSA_A_B_MS * 1000) {
+                seguir_b = false;
+                campo = 2;    // al llegar no vuelve a encadenar, queda esperando
+                if (armar_camino(granero_mas_cercano(), N_GRANERO_B)) empezar(REGRESO);
+                else fase = ESPERANDO;
+                siguiente = get_absolute_time();
+            }
+            continue;
+        }
+        const perfil_t *pf = (fase == IDA || fase == REGRESO) ? &perfil_traslado : &perfil;
+        ruta_estado_t estado = ruta_paso(&ruta, pose, pf, DT_S, &v, &w);
         t = absolute_time_diff_us(t_inicio, get_absolute_time()) / 1e6f;
 
         // puntos de trabajo completados (REQ-CAM-06)
@@ -347,6 +431,8 @@ int main(void) {
         if (estado == RUTA_PERDIDA) {
             parar();
             yellow_led(false);
+            anotar_paro(fase == IDA ? "off track going to field"
+                        : fase == REGRESO ? "off track returning to barn" : "off track in field");
             printf("OFF TRACK in phase %s, error=%.0f mm. Waiting for a tone\n",
                    NOMBRE_FASE[fase], ruta.error_lat);
             fase = ESPERANDO;
@@ -364,9 +450,17 @@ int main(void) {
                 if (campo == 2) fert_terminar(t);
                 ir_a_regreso();
             } else {
+                anotar_paro("back in barn, mission complete");
                 printf("BACK IN BARN, total time=%.2f s\n", t);
-                yellow_led(false);
-                fase = ESPERANDO;
+                if (IR_A_GRANERO_B && campo == 1) {
+                    printf("Field A done, going to barn B to wait for 1200 Hz\n");
+                    seguir_b = true;
+                    t_fase = get_absolute_time();
+                    fase = REPOSO;
+                } else {
+                    yellow_led(false);
+                    fase = ESPERANDO;
+                }
             }
             continue;
         }

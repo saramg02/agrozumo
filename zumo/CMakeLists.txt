@@ -65,6 +65,16 @@ pico_enable_stdio_usb(zumo_mision 1)
 pico_enable_stdio_uart(zumo_mision 0)
 pico_add_extra_outputs(zumo_mision)
 
+# zumo_mision_demo: la misma mision, pero imprime las lineas [TASK] (TASK_LOG=1)
+get_target_property(FUENTES_MISION zumo_mision SOURCES)
+add_executable(zumo_mision_demo ${FUENTES_MISION})
+target_compile_definitions(zumo_mision_demo PRIVATE TASK_LOG=1)
+target_include_directories(zumo_mision_demo PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+target_link_libraries(zumo_mision_demo pico_stdlib hardware_spi hardware_i2c pololu_zumo_2040_robot)
+pico_enable_stdio_usb(zumo_mision_demo 1)
+pico_enable_stdio_uart(zumo_mision_demo 0)
+pico_add_extra_outputs(zumo_mision_demo)
+
 # prueba simple del microfono: recibe el campo (tono) por CAN desde la Pico 2W y se mueve
 add_executable(zumo_microfono main_microfono.c mcp2515.c)
 target_include_directories(zumo_microfono PRIVATE ${CMAKE_CURRENT_LIST_DIR})

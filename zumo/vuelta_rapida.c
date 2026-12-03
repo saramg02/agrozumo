@@ -11,6 +11,7 @@
 #include "estimador.h"
 #include "pista.h"
 #include "control_giro.h"
+#include "../common/tasklog.h"
 
 #define DT_S        (DT_US / 1e6f)
 
@@ -98,6 +99,7 @@ vr_resultado_t vuelta_rapida_correr(button *boton_a, button *boton_b, int *punto
     log_n = 0;
     yellow_led(false);
     printf("Fast lap START, profile %.2f s\n", pista.t_estimado);
+    LOG_TASK("fast_lap");
 
     vr_resultado_t resultado;
     uint64_t siguiente = time_us_64();
@@ -191,6 +193,10 @@ vr_resultado_t vuelta_rapida_correr(button *boton_a, button *boton_b, int *punto
     float tiempo = ((uint32_t)time_us_64() - t_inicio) / 1e6f;
     *puntos = resultado == VR_TERMINADA ? pista.base.n : pista.base.actual;
     imprimir_log();
+#if TASK_LOG
+    // dentro de la vuelta no se imprime, el conteo se reporta al final
+    printf("[TASK] fast_lap done core=%u cycles=%lu\n", get_core_num(), (unsigned long)ciclo);
+#endif
     for (int i = 1; i <= *puntos; i++) printf("WORK point %d/%d done\n", i, pista.base.n);
     if (resultado == VR_TERMINADA) {
         printf("Fast lap time=%.2f s (profile %.2f s)\n", tiempo, pista.t_estimado);

@@ -11,8 +11,9 @@
 static uint16_t bloque[N_BLOQUE];
 static double x[N_BLOQUE];
 static goertzel_t g1, g2;
-static double ruido = 1.0;
-static double umbral = UMBRAL_MIN;
+// valores si no se llama detector_calibrar(); umbral = 1.5 x ruido (3.5 dB)
+static double ruido = UMBRAL_FIJO / 1.5;
+static double umbral = UMBRAL_FIJO;
 static int candidato_prev = 0;
 static int consecutivas = 0;
 

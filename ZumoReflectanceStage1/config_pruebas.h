@@ -25,17 +25,20 @@
 // referencia por default, se puede cambiar por el monitor serial
 // (r <mm> en la prueba 1, a <grados> en la prueba 2)
 #define RADIO_REF_MM   100.0f
-#define ALFA_REF_DEG   30.0f
+// la prueba 2 lleva los angulos en este orden, cada medicion pasa al siguiente
+// (el robot se gira a mano a cada uno, positivo = izquierda)
+#define ALFA_SECUENCIA_DEG { 0.0f, 30.0f, 45.0f, 60.0f }
+#define N_ALFAS 4
 
 // 1 = usa la tabla de abajo y se salta la calibracion al arrancar
 // la tabla sale impresa ya lista para pegar despues de calibrar
-#define USAR_CAL_FIJA 0
+#define USAR_CAL_FIJA 1
 #define CAL_FIJA_US { \
-    { 0, 0, 0, 0, 0 }, \
-    { 0, 0, 0, 0, 0 }, \
-    { 0, 0, 0, 0, 0 }, \
-    { 0, 0, 0, 0, 0 }, \
-    { 0, 0, 0, 0, 0 }, \
+    { 59, 61, 68, 92, 158 }, \
+    { 45, 43, 48, 76, 127 }, \
+    { 35, 33, 37, 55, 101 }, \
+    { 50, 47, 51, 77, 142 }, \
+    { 60, 56, 61, 96, 157 }, \
 }
 
 #endif

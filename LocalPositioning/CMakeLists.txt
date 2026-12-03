@@ -37,21 +37,24 @@ pico_sdk_init()
 
 # el microfono corre en el nucleo 1; sus archivos estan en ../Microfono
 set(MIC_DIR ${CMAKE_CURRENT_LIST_DIR}/../Microfono)
-add_executable(LocalPositioning LocalPositioning.c mcp2515.c
+# LocalPositioning       programa normal
+# LocalPositioning_demo  igual, pero imprime las lineas [TASK] (TASK_LOG=1)
+foreach(t LocalPositioning LocalPositioning_demo)
+add_executable(${t} LocalPositioning.c mcp2515.c
         ${MIC_DIR}/detector.c
         ${MIC_DIR}/adquisicion.c
         ${MIC_DIR}/goertzel.c
         ${MIC_DIR}/filtros.c)
 
-pico_set_program_name(LocalPositioning "LocalPositioning")
-pico_set_program_version(LocalPositioning "0.1")
+pico_set_program_name(${t} "${t}")
+pico_set_program_version(${t} "0.1")
 
 # Modify the below lines to enable/disable output over UART/USB
-pico_enable_stdio_uart(LocalPositioning 0)
-pico_enable_stdio_usb(LocalPositioning 1)
+pico_enable_stdio_uart(${t} 0)
+pico_enable_stdio_usb(${t} 1)
 
 # Add the standard library to the build
-target_link_libraries(LocalPositioning
+target_link_libraries(${t}
         pico_stdlib
         pico_multicore
         hardware_spi
@@ -60,15 +63,17 @@ target_link_libraries(LocalPositioning
         hardware_irq)
 
 # Add the standard include files to the build
-target_include_directories(LocalPositioning PRIVATE
+target_include_directories(${t} PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}
         ${MIC_DIR}
 )
 
 # Add any user requested libraries
-target_link_libraries(LocalPositioning 
+target_link_libraries(${t}
         pico_cyw43_arch_lwip_threadsafe_background
         )
 
-pico_add_extra_outputs(LocalPositioning)
+pico_add_extra_outputs(${t})
+endforeach()
+target_compile_definitions(LocalPositioning_demo PRIVATE TASK_LOG=1)
 

@@ -44,6 +44,9 @@
 #define N_CALIBRACION   60
 #define SNR_MIN_DB      3.5
 #define UMBRAL_MIN      3.0     // piso para que el umbral nunca quede en ~0
+// LocalPositioning no calibra al arrancar: usa este umbral fijo (cuentas del ADC).
+// Subirlo si detecta tonos con puro ruido, bajarlo si no oye el tono.
+#define UMBRAL_FIJO     10.0
 // Un tono gana si su energia es al menos 4x la del otro (2x en amplitud).
 // Si no, el comando es ambiguo y se rechaza.
 #define DOMINIO_ENERGIA 4.0

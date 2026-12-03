@@ -12,6 +12,10 @@
 #include "config.h"
 #include "detector.h"
 #include "tono_can.h"
+#include "../common/tasklog.h"
+#if TASK_LOG
+extern tasklog_isr_t tl_mic_dma;   // Microfono/adquisicion.c
+#endif
 
 // Replace these with the network you want the Pico W to join.
 static const char *WIFI_SSID = "embedded";
@@ -114,13 +118,16 @@ static void on_udp_packet(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     (void)addr;
     (void)port;
     if (p != NULL) {
+        LOG_TASK("udp_camera_rx");
         static char buf[1024];   // con varios marcadores la linea es larga
         size_t n = p->len < sizeof(buf) - 1 ? p->len : sizeof(buf) - 1;
         memcpy(buf, p->payload, n);
         buf[n] = '\0';
         pbuf_free(p);
 
-        printf("%s\n", buf);
+#if !TASK_LOG
+        printf("%s\n", buf);      // en la demo se omite para ver solo las tareas
+#endif
         lpdata_t lp;
         if (parse_lpdata(buf, &lp)) {
             lpdata = lp;
@@ -142,6 +149,7 @@ static void revisar_can(void) {
     static absolute_time_t proxima;
     if (!time_reached(proxima)) return;
     proxima = make_timeout_time_ms(1000);
+    LOG_TASK("can_watchdog");
     uint8_t modo = mcp2515_read_register(MCP2515_CANSTAT) & MCP2515_MODE_MASK;
     if (modo != MCP2515_MODE_NORMAL || mcp2515_read_register(MCP2515_CNF2) != 0x90) {
         printf("MCP2515 lost its configuration, restarting it\n");
@@ -155,13 +163,17 @@ static void revisar_can(void) {
 // Mensaje de 32 bits: bits 0-7 campo, 8-15 snr_db (int8), 16-31 magnitud x10.
 // El nucleo 1 nunca toca el SPI del CAN: solo el nucleo 0 manda mensajes.
 static void nucleo1_audio(void) {
+    LOG_TASK("audio_core1");
     detector_init();        // ADC + DMA; el IRQ del DMA queda en este nucleo
-    detector_calibrar();    // ~1.8 s de ruido de fondo, sin tono
+    // sin calibracion: se usa UMBRAL_FIJO (Microfono/config.h)
+    printf("MIC ready, fixed threshold=%.1f\n", detector_umbral());
 
     absolute_time_t libre = get_absolute_time();
     deteccion_t d;
     while (true) {
         if (!detector_bloque(&d)) continue;
+        LOG_TASK("mic_dsp");
+        LOG_ISR_REPORT("mic_dma_isr", tl_mic_dma);
         if (d.nuevo == 0 || !time_reached(libre)) continue;
 
         double a = d.nuevo == 1 ? d.a1 : d.a2;
@@ -170,6 +182,7 @@ static void nucleo1_audio(void) {
         uint32_t msg = (uint32_t)d.nuevo
                      | ((uint32_t)(uint8_t)(int8_t)lround(s) << 8)
                      | ((uint32_t)(uint16_t)m << 16);
+        LOG_TASK("tone_detected");
         // no se bloquea: si la FIFO esta llena se descarta
         if (multicore_fifo_wready()) multicore_fifo_push_blocking(msg);
         printf("TONE core1: field=%d mag=%.1f snr=%.1f dB\n", d.nuevo, a, d.snr_db);
@@ -182,6 +195,7 @@ static void revisar_tonos(void) {
     static uint8_t secuencia = 0;
     while (multicore_fifo_rvalid()) {
         uint32_t msg = multicore_fifo_pop_blocking();
+        LOG_TASK("tone_can_tx");
         int campo = (int)(msg & 0xFF);
         double snr = (double)(int8_t)((msg >> 8) & 0xFF);
         double mag = (double)((msg >> 16) & 0xFFFF) / 10.0;
@@ -195,6 +209,8 @@ static void revisar_tonos(void) {
 int main(void) {
     stdio_init_all();
     sleep_ms(3000); // give the USB serial connection time to enumerate
+    LOG_WAIT_USB();
+    LOG_TASK("boot_main");
 
     // --- CAN ---
     // si el MCP2515 todavia no tiene corriente o no contesta, se reintenta
@@ -212,6 +228,7 @@ int main(void) {
     multicore_launch_core1(nucleo1_audio);
 
     // --- Wi-Fi ---
+    LOG_TASK("wifi_connect");
     if (cyw43_arch_init()) {
         printf("Wi-Fi init failed\n");
         return -1;
@@ -234,6 +251,7 @@ int main(void) {
 
     absolute_time_t next_send = make_timeout_time_ms(LPDATA_PERIOD_MS);
     while (true) {
+        LOG_TASK("main_loop");
         cyw43_arch_poll();
         cyw43_arch_wait_for_work_until(make_timeout_time_ms(1));
         revisar_tonos();
@@ -244,9 +262,16 @@ int main(void) {
 
             if (lpdata_fresh) {
                 lpdata_fresh = false;
+                LOG_TASK("pose_can_tx");
                 lpdata_t lp = lpdata;
                 can_frame_t frame = lpdata_to_frame(&lp);
                 bool ok = mcp2515_send_message(&frame);
+#if TASK_LOG
+                // en la demo el resultado del envio se muestra cada 2 s, no cada 100 ms
+                static absolute_time_t proximo_log;
+                if (!time_reached(proximo_log)) continue;
+                proximo_log = make_timeout_time_ms(2000);
+#endif
 
                 printf("LPdata x=%.3f m y=%.3f m angle=%.1f deg\n", lp.x_m, lp.y_m, lp.angle_deg);
                 printf("CAN TX %s ID=0x%03X DLC=%d Data=", ok ? "OK" : "FAILED",

@@ -45,7 +45,7 @@ Use `picotool load <target>.elf`, because the VS Code run button may load `ZumoR
 2. Put the robot on the ruler line, facing straight **away** from the white corner, with the sensor bar across the line and S3 over the mark.
 3. Press **A** (or Enter). Wait for the line of five readings. Repeat for 60, 90, 120 and 140 mm.
 4. Check that every row of the printed table ends with `ok, uses X to Y mm`. Points in parentheses are skipped because the gray hadn't started changing there yet. `ONLY n USEFUL POINTS` means a sensor didn't change steadily with the radius: type `c` and calibrate again, more carefully.
-5. Optional: the program prints a `#define CAL_FIJA_US` block. Paste it into `config_pruebas.h` and set `USAR_CAL_FIJA 1`, so both tests use the same calibration without calibrating again. Recalibrate if the lighting changes.
+5. Optional: the program prints a `#define CAL_FIJA_US` block. Paste it into `config_pruebas.h` and set `USAR_CAL_FIJA 1`, so both tests use the same calibration without calibrating again. The fixed table is loaded at power-on; `c` runs a new calibration, which lasts until the next reset. Recalibrate if the lighting changes.
 
 Valid range: whatever the `ok, uses X to Y mm` lines say, normally about 60 to 140 mm. Between 60 and 90 mm the time changes only a few us, so expect more error there than from 90 to 140 mm. For Test 2, put S3 at about 100 mm: then every sensor stays between 70 and 130 mm at any angle.
 
@@ -66,10 +66,12 @@ Example line:
 ## Test 2: alpha angle
 
 1. Flash `test_alfa` and calibrate (or use the fixed table).
-2. Place S3 over the test point at 100 mm, robot facing away from the white corner. Turn it left about S3 to the protractor line for the reference angle, for example 30 deg.
-3. Type `a 30` and Enter. Use a negative value for a right turn.
-4. Press **A** or type `m`.
-5. Record the summary. Repeat at 0, +/-30, +/-45, +/-60 deg. Near +/-90 the fit loses sensitivity because sin(alpha) is flat there.
+2. Keep S3 on the 120 mm mark. Turn the robot about S3 from facing straight away from the white corner (left is positive).
+3. Type the real angle from the protractor, for example `a 30` or `a -20`. It measures right away and prints the result box.
+4. **A** or `m` repeats the measurement with the same angle.
+5. Type `s` for the table of all angles and the mean absolute error (`x` clears it, `v` shows every sample).
+
+Near +/-90 the fit loses sensitivity because sin(alpha) is flat there.
 
 At `alpha = 0` the percent error is shown as `n/a`, because it would divide by zero. Report the absolute error in degrees instead.
 

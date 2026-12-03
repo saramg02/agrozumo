@@ -17,8 +17,13 @@ static volatile int buf_lleno = -1;     // bufer listo (-1 = ninguno)
 static volatile int buf_actual = 0;     // bufer que el DMA esta llenando
 static volatile uint32_t n_perdidos = 0;
 static int dma_chan;
+#include "../common/tasklog.h"
+#if TASK_LOG
+tasklog_isr_t tl_mic_dma;              // lo reporta el nucleo que detecta
+#endif
 
 static void dma_irq_handler(void) {
+    LOG_ISR_MARK(tl_mic_dma);
     dma_hw->ints0 = 1u << dma_chan;     // limpiar bandera de IRQ
     // rearrancar el DMA en el otro bufer de inmediato
     int terminado = buf_actual;

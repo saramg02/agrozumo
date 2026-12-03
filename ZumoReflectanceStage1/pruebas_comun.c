@@ -196,13 +196,18 @@ void calibrar(void) {
             tabla_r[i][k] = sqrtf(RADIOS_CAL[k] * RADIOS_CAL[k] + POS_MM[i] * POS_MM[i]);
 
 #if USAR_CAL_FIJA
-    static const float fija[NSENS][N_CAL] = CAL_FIJA_US;
-    for (int i = 0; i < NSENS; i++)
-        for (int k = 0; k < N_CAL; k++) tabla_v[i][k] = fija[i][k];
-    printf("Using fixed calibration from config_pruebas.h\n");
-    recortar_inicio();
-    imprimir_tabla();
-    return;
+    // la tabla fija solo se usa al arrancar, con 'c' ya se calibra de verdad
+    static bool al_arrancar = true;
+    if (al_arrancar) {
+        al_arrancar = false;
+        static const float fija[NSENS][N_CAL] = CAL_FIJA_US;
+        for (int i = 0; i < NSENS; i++)
+            for (int k = 0; k < N_CAL; k++) tabla_v[i][k] = fija[i][k];
+        printf("Using fixed calibration from config_pruebas.h (type c to recalibrate)\n");
+        recortar_inicio();
+        imprimir_tabla();
+        return;
+    }
 #endif
 
     char linea[32];

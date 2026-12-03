@@ -5,6 +5,10 @@
 #include "hardware/irq.h"
 #include "sensores.h"
 #include "config_rapido.h"
+#include "../common/tasklog.h"
+#if TASK_LOG
+tasklog_isr_t tl_encoder;     // lo reporta main_mision.c
+#endif
 
 // ---- registros del LSM6DSO ----
 #define REG_WHO_AM_I   0x0F
@@ -45,6 +49,7 @@ static inline uint8_t leer_ab(uint32_t pines, uint a, uint b) {
 // primero se limpian los flancos y luego se leen los pines, asi si llega otro
 // flanco en medio vuelve a entrar y no se pierde la cuenta
 static void isr_encoders(void) {
+    LOG_ISR_MARK(tl_encoder);
     gpio_acknowledge_irq(ENC_IZQ_A, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL);
     gpio_acknowledge_irq(ENC_IZQ_B, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL);
     gpio_acknowledge_irq(ENC_DER_A, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL);
