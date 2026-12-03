@@ -11,6 +11,9 @@ Pico 2W por CAN a partir de la cámara de posicionamiento local.
 | `zumo_capturar` | Imprime los waypoints para `waypoints.h` (no mueve motores) |
 | `zumo_waypoints` | Vuelta completa de P14 a P14 |
 | `alpha_angle` | Mide el ángulo α con los sensores de línea |
+| `zumo_rapido` | Vuelta rapida con encoders y giroscopio (ver `NOTAS_zumo_rapido.md`) |
+| `zumo_mision` | Espera el tono en el granero, Dijkstra al campo, rutina (A = vuelta verde, B = arcos en el gris) y regreso al granero |
+| `zumo_microfono` | Prueba simple: tono 1 avanza, tono 2 retrocede |
 
 ## Compilar y cargar
 
@@ -33,6 +36,10 @@ Pico 2W por CAN a partir de la cámara de posicionamiento local.
 | `camera.c`, `camera.h` | Recepción de la posición por CAN |
 | `mcp2515.c`, `mcp2515.h` | Controlador CAN |
 | `config.h` | Velocidades y ganancias |
+| `mision.h` | Graneros, nodos del grafo, esquina blanca y radios de los arcos del gris (MEDIR) |
+| `dijkstra.c`, `dijkstra.h` | Camino de menor costo entre nodos |
+| `main_mision.c` | Programa de la misión completa |
+| `vuelta_rapida.c`, `vuelta_rapida.h` | Vuelta rápida de `main_rapido.c` como función, para el campo A (`VUELTA_RAPIDA` en `mision.h`) |
 | `waypoints.h` | Tabla de waypoints y convención del ángulo |
 | `pololu_zumo_2040_robot/` | Biblioteca de Pololu (ver su licencia en esa carpeta) |
 

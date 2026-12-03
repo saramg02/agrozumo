@@ -54,6 +54,25 @@ pico_enable_stdio_usb(zumo_rapido 1)
 pico_enable_stdio_uart(zumo_rapido 0)
 pico_add_extra_outputs(zumo_rapido)
 
+# mision completa: espera el tono en el granero, Dijkstra al campo, rutina del campo
+# (A = vuelta verde, B = fertilizacion por zonas en el gris) y regreso al granero
+# campo A usa la vuelta rapida (VUELTA_RAPIDA en mision.h)
+add_executable(zumo_mision main_mision.c dijkstra.c fertilizar.c route.c camera.c mcp2515.c
+        vuelta_rapida.c pista.c estimador.c control_giro.c sensores.c)
+target_include_directories(zumo_mision PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+target_link_libraries(zumo_mision pico_stdlib hardware_spi hardware_i2c pololu_zumo_2040_robot)
+pico_enable_stdio_usb(zumo_mision 1)
+pico_enable_stdio_uart(zumo_mision 0)
+pico_add_extra_outputs(zumo_mision)
+
+# prueba simple del microfono: recibe el campo (tono) por CAN desde la Pico 2W y se mueve
+add_executable(zumo_microfono main_microfono.c mcp2515.c)
+target_include_directories(zumo_microfono PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+target_link_libraries(zumo_microfono pico_stdlib hardware_spi pololu_zumo_2040_robot)
+pico_enable_stdio_usb(zumo_microfono 1)
+pico_enable_stdio_uart(zumo_microfono 0)
+pico_add_extra_outputs(zumo_microfono)
+
 # medicion del angulo alfa (parte E)
 add_executable(alpha_angle alpha_angle.c)
 target_include_directories(alpha_angle PRIVATE ${CMAKE_CURRENT_LIST_DIR})

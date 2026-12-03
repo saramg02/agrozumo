@@ -19,4 +19,8 @@ void camera_leer(bool corriendo);
 // true si la ultima lectura es reciente
 bool cam_fresca(void);
 
+// campo del ultimo tono que llego por CAN (1 o 2) y lo borra; 0 si no hay.
+// mag y snr pueden ser NULL. Se actualiza dentro de camera_leer.
+int tono_tomar(float *mag, float *snr);
+
 #endif

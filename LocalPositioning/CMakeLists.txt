@@ -35,7 +35,13 @@ pico_sdk_init()
 
 # Add executable. Default name is the project name, version 0.1
 
-add_executable(LocalPositioning LocalPositioning.c mcp2515.c)
+# el microfono corre en el nucleo 1; sus archivos estan en ../Microfono
+set(MIC_DIR ${CMAKE_CURRENT_LIST_DIR}/../Microfono)
+add_executable(LocalPositioning LocalPositioning.c mcp2515.c
+        ${MIC_DIR}/detector.c
+        ${MIC_DIR}/adquisicion.c
+        ${MIC_DIR}/goertzel.c
+        ${MIC_DIR}/filtros.c)
 
 pico_set_program_name(LocalPositioning "LocalPositioning")
 pico_set_program_version(LocalPositioning "0.1")
@@ -47,11 +53,16 @@ pico_enable_stdio_usb(LocalPositioning 1)
 # Add the standard library to the build
 target_link_libraries(LocalPositioning
         pico_stdlib
-        hardware_spi)
+        pico_multicore
+        hardware_spi
+        hardware_adc
+        hardware_dma
+        hardware_irq)
 
 # Add the standard include files to the build
 target_include_directories(LocalPositioning PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}
+        ${MIC_DIR}
 )
 
 # Add any user requested libraries

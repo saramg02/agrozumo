@@ -50,6 +50,17 @@ void ruta_vuelta(ruta_t *r, const waypoint_t *wp, int n, int inicio, float hand)
     }
 }
 
+void ruta_lista(ruta_t *r, const waypoint_t *wp, int n, float hand) {
+    memset(r, 0, sizeof(*r));
+    r->hand = hand;
+    // un tramo entre cada par de puntos seguidos, sin cerrar la vuelta
+    for (int i = 0; i + 1 < n && r->n < MAX_SEG; i++) {
+        r->seg[r->n] = crear_segmento(wp[i].x_mm, wp[i].y_mm, wp[i + 1].x_mm, wp[i + 1].y_mm,
+                                      hand * wp[i].giro_deg * DEG2RAD, i + 1);
+        r->n++;
+    }
+}
+
 void ruta_recta(ruta_t *r, float x0, float y0, float x1, float y1, float hand) {
     memset(r, 0, sizeof(*r));
     r->hand = hand;

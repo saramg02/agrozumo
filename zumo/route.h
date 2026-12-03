@@ -52,6 +52,8 @@ typedef enum { RUTA_SIGUIENDO, RUTA_TERMINADA, RUTA_PERDIDA } ruta_estado_t;
 float wrap_pi(float a);
 
 void ruta_vuelta(ruta_t *r, const waypoint_t *wp, int n, int inicio, float hand);
+// camino abierto: del punto 0 al n-1, sin regresar al inicio
+void ruta_lista(ruta_t *r, const waypoint_t *wp, int n, float hand);
 void ruta_recta(ruta_t *r, float x0, float y0, float x1, float y1, float hand);
 
 // v en mm/s, w en rad/s (+ = girar a la izquierda en la vida real)

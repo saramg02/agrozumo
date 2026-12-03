@@ -6,7 +6,12 @@
 #include "pico/cyw43_arch.h"
 #include "lwip/udp.h"
 #include "lwip/pbuf.h"
+#include "pico/multicore.h"
 #include "mcp2515.h"
+// modulo del microfono (archivos en ../Microfono)
+#include "config.h"
+#include "detector.h"
+#include "tono_can.h"
 
 // Replace these with the network you want the Pico W to join.
 static const char *WIFI_SSID = "embedded";
@@ -44,13 +49,44 @@ static bool json_get_float(const char *json, const char *key, float *out) {
     return true;
 }
 
+// ID del ArUco de NUESTRO Zumo. Los demas marcadores (otros equipos) se ignoran.
+#define MARKER_ID 4
+
+// Busca dentro de "markers":[ {...}, {...} ] el objeto cuyo id es MARKER_ID
+// y saca su x, y, angle. Si nuestro marcador no esta en la linea, devuelve false.
 static bool parse_lpdata(const char *json, lpdata_t *out) {
-    // Only look at the first marker, after the "markers" key.
     const char *m = strstr(json, "\"markers\"");
     if (m == NULL) return false;
-    return json_get_float(m, "\"x\":", &out->x_m) &&
-           json_get_float(m, "\"y\":", &out->y_m) &&
-           json_get_float(m, "\"angle\":", &out->angle_deg);
+    const char *p = strchr(m, '[');
+    if (p == NULL) return false;
+    p++;
+
+    while (*p != '\0' && *p != ']') {
+        const char *ini = strchr(p, '{');
+        if (ini == NULL) return false;
+        const char *fin = strchr(ini, '}');
+        if (fin == NULL) return false;      // linea cortada
+
+        // copiar un objeto {...} para buscar solo dentro de el
+        char obj[160];
+        size_t n = (size_t)(fin - ini + 1);
+        if (n >= sizeof(obj)) n = sizeof(obj) - 1;
+        memcpy(obj, ini, n);
+        obj[n] = '\0';
+
+        // "id": tambien encuentra "marker_id": o "aruco_id":
+        float id;
+        if (json_get_float(obj, "id\":", &id) && (int)lroundf(id) == MARKER_ID) {
+            return json_get_float(obj, "\"x\":", &out->x_m) &&
+                   json_get_float(obj, "\"y\":", &out->y_m) &&
+                   json_get_float(obj, "\"angle\":", &out->angle_deg);
+        }
+
+        p = fin + 1;
+        // si despues del objeto se cierra el arreglo, ya no hay mas marcadores
+        while (*p == ',' || *p == ' ') p++;
+    }
+    return false;
 }
 
 static can_frame_t lpdata_to_frame(const lpdata_t *lp) {
@@ -78,7 +114,7 @@ static void on_udp_packet(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     (void)addr;
     (void)port;
     if (p != NULL) {
-        char buf[256];
+        static char buf[1024];   // con varios marcadores la linea es larga
         size_t n = p->len < sizeof(buf) - 1 ? p->len : sizeof(buf) - 1;
         memcpy(buf, p->payload, n);
         buf[n] = '\0';
@@ -93,18 +129,87 @@ static void on_udp_packet(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     }
 }
 
+// ---------------- CAN ----------------
+static bool configurar_can(void) {
+    bool ok = mcp2515_set_bitrate_500kbps_8mhz() && mcp2515_set_mode(MCP2515_MODE_NORMAL);
+    if (ok) printf("MCP2515 OK (500 kbps, NORMAL)\n");
+    return ok;
+}
+
+// Cada segundo revisa que el MCP2515 siga configurado. Si se reinicio (caida de
+// voltaje, se prendio despues que la Pico), lo vuelve a configurar.
+static void revisar_can(void) {
+    static absolute_time_t proxima;
+    if (!time_reached(proxima)) return;
+    proxima = make_timeout_time_ms(1000);
+    uint8_t modo = mcp2515_read_register(MCP2515_CANSTAT) & MCP2515_MODE_MASK;
+    if (modo != MCP2515_MODE_NORMAL || mcp2515_read_register(MCP2515_CNF2) != 0x90) {
+        printf("MCP2515 lost its configuration, restarting it\n");
+        mcp2515_reset();
+        configurar_can();
+    }
+}
+
+// ---------------- Nucleo 1: microfono ----------------
+// Detecta el tono (filtro FIR + Goertzel) y se lo pasa al nucleo 0 por la FIFO.
+// Mensaje de 32 bits: bits 0-7 campo, 8-15 snr_db (int8), 16-31 magnitud x10.
+// El nucleo 1 nunca toca el SPI del CAN: solo el nucleo 0 manda mensajes.
+static void nucleo1_audio(void) {
+    detector_init();        // ADC + DMA; el IRQ del DMA queda en este nucleo
+    detector_calibrar();    // ~1.8 s de ruido de fondo, sin tono
+
+    absolute_time_t libre = get_absolute_time();
+    deteccion_t d;
+    while (true) {
+        if (!detector_bloque(&d)) continue;
+        if (d.nuevo == 0 || !time_reached(libre)) continue;
+
+        double a = d.nuevo == 1 ? d.a1 : d.a2;
+        double m = a * 10.0 > 65535.0 ? 65535.0 : a * 10.0;
+        double s = d.snr_db > 127.0 ? 127.0 : (d.snr_db < -128.0 ? -128.0 : d.snr_db);
+        uint32_t msg = (uint32_t)d.nuevo
+                     | ((uint32_t)(uint8_t)(int8_t)lround(s) << 8)
+                     | ((uint32_t)(uint16_t)m << 16);
+        // no se bloquea: si la FIFO esta llena se descarta
+        if (multicore_fifo_wready()) multicore_fifo_push_blocking(msg);
+        printf("TONE core1: field=%d mag=%.1f snr=%.1f dB\n", d.nuevo, a, d.snr_db);
+        libre = make_timeout_time_ms(ESPERA_CMD_MS);
+    }
+}
+
+// Nucleo 0: saca de la FIFO los tonos del nucleo 1 y los manda por CAN (ID 0x200)
+static void revisar_tonos(void) {
+    static uint8_t secuencia = 0;
+    while (multicore_fifo_rvalid()) {
+        uint32_t msg = multicore_fifo_pop_blocking();
+        int campo = (int)(msg & 0xFF);
+        double snr = (double)(int8_t)((msg >> 8) & 0xFF);
+        double mag = (double)((msg >> 16) & 0xFFFF) / 10.0;
+        can_frame_t f = tono_a_frame(campo, secuencia++, mag, snr);
+        bool ok = mcp2515_send_message(&f);
+        printf("TONE CAN TX %s field=%d seq=%u mag=%.1f snr=%.0f dB\n",
+               ok ? "OK" : "FAILED", campo, f.data[1], mag, snr);
+    }
+}
+
 int main(void) {
     stdio_init_all();
     sleep_ms(3000); // give the USB serial connection time to enumerate
 
     // --- CAN ---
+    // si el MCP2515 todavia no tiene corriente o no contesta, se reintenta
+    // hasta 5 s; si sigue sin contestar, revisar_can() lo vuelve a intentar despues
     mcp2515_init();
-    if (!mcp2515_set_bitrate_500kbps_8mhz()) {
-        printf("MCP2515 bitrate config failed\n");
+    absolute_time_t limite_can = make_timeout_time_ms(5000);
+    while (!configurar_can()) {
+        printf("MCP2515 not responding, retrying...\n");
+        if (time_reached(limite_can)) break;
+        sleep_ms(200);
+        mcp2515_reset();
     }
-    if (!mcp2515_set_mode(MCP2515_MODE_NORMAL)) {
-        printf("MCP2515 failed to enter NORMAL mode\n");
-    }
+
+    // --- Microfono en el nucleo 1 ---
+    multicore_launch_core1(nucleo1_audio);
 
     // --- Wi-Fi ---
     if (cyw43_arch_init()) {
@@ -131,6 +236,8 @@ int main(void) {
     while (true) {
         cyw43_arch_poll();
         cyw43_arch_wait_for_work_until(make_timeout_time_ms(1));
+        revisar_tonos();
+        revisar_can();
 
         if (absolute_time_diff_us(get_absolute_time(), next_send) <= 0) {
             next_send = make_timeout_time_ms(LPDATA_PERIOD_MS);
